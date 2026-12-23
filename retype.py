@@ -2,7 +2,8 @@
 
 target() looks at the selected words; Target.apply() returns the changed Page. The old
 characters are removed from the page itself and the new ones become a normal text overlay.
-On a scan the letters are only pixels, so the old word is painted over instead.
+On a scan the letters are only pixels, so the old word is painted over, and wiped from the
+picture when the file is saved.
 """
 import copy
 import io

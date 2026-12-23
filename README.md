@@ -2,6 +2,10 @@
 
 A small PDF app for Windows that covers the everyday jobs: read, fix text, fill things in, scan, and print. It has no account, no subscription and no ads, and your files stay on your PC.
 
+**[Download Plain PDF for Windows](https://github.com/rustchild/PlainPDF/releases/latest/download/Plain-PDF.zip)** (98 MB, 64-bit Windows 10 or 11)
+
+There's nothing to install: unzip it anywhere and run `PlainPDF.exe`. If Windows says it doesn't recognize the app, choose **More info**, then **Run anyway**.
+
 ![Plain PDF with a flyer open and the Replace text box showing](docs/screenshot.png)
 
 ## What it does
@@ -14,7 +18,9 @@ A small PDF app for Windows that covers the everyday jobs: read, fix text, fill 
 - **Organize pages:** add pages from a scanner or another file, and reorder, rotate or delete them.
 - **Print:** fit to page, actual size or a custom scale. **This is a label** prints just the shipping label from a full page, sized for a label printer.
 
-## Install
+## Run it from the source code
+
+You only need this if you want to change the app. Otherwise, use the download at the top.
 
 You need 64-bit Windows 10 or 11 and [Python 3.11](https://www.python.org/downloads/) or newer.
 
@@ -37,6 +43,8 @@ Then double-click `PlainPDF.exe`, or drop a PDF on it.
 
 ### Make it your default PDF app
 
+These steps are for the source code version.
+
 1. Register it with Windows, for your user account only:
 
    ```powershell
@@ -47,13 +55,13 @@ Then double-click `PlainPDF.exe`, or drop a PDF on it.
 
 If you move the folder, run `register.ps1` again. If you move or reinstall Python, run `build_launcher.py` again. To unregister, add `-Remove` to the end of the command in step 1.
 
-### Use it on a PC without Python
+### Build the download yourself
 
 ```powershell
 python build_portable.py
 ```
 
-This makes `dist\Plain PDF.zip` (about 100 MB), which includes Python and Tesseract. Unzip it on the other PC and run `PlainPDF.exe`. You need Tesseract installed on your own PC to build it.
+This makes `dist\Plain PDF.zip`, which includes Python and Tesseract. You need Tesseract installed to build it.
 
 ## How to
 
@@ -85,7 +93,7 @@ This makes `dist\Plain PDF.zip` (about 100 MB), which includes Python and Tesser
 
 ## Good to know
 
-- **Don't use Replace text to hide private information on a scan.** It paints over the old words, but the original image stays inside the file. In a regular PDF, the old words really are removed.
+- **Text you replace or remove is really gone from the saved file**, on scans as well as regular PDFs. This applies to the copy you save, so delete or keep private any earlier copies. Covering text with an added image doesn't remove it.
 - Text and images you add can be moved until you close the file. After that they're a permanent part of the page.
 - OCR reads English only.
 - Scanning uses the scanner's flatbed, not its document feeder. The scanner needs its normal Windows driver.

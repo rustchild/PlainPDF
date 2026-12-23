@@ -191,7 +191,10 @@ def close_gap(page, cleared, ink, after, levels):
                 links += [(tuple(r), link["uri"], None),
                           (_base(page, v.x0 - kx, v.y0 + ky, v.x1 - kx, v.y1 + ky), None, link["uri"])]
     read = [w for w in after if w[5][0] not in typed]
-    cut = E.Erase(None, put=(patch,), links=tuple(links))
+    # The patch covers the scan's own pixels completely, except right at its edge.
+    inset = max(.5, 2 / s)
+    hidden = _base(page, area[0] + inset, area[1] + inset, area[2] - inset, area[3] - inset)
+    cut = E.Erase(None, put=(patch,), under=((hidden, tuple(np.median(light, axis=0) / 255)),), links=tuple(links))
     erased, overlays = cleared.erased, cleared.overlays
     if read:
         # The recognized text: take the moved words out, then put them back further left.

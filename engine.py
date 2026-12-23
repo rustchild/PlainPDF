@@ -17,9 +17,10 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field, replace
 
+import numpy as np
 import pymupdf as fitz
 import links
-from PIL import Image, ImageOps, ImageFilter
+from PIL import Image, ImageOps, ImageFilter, JpegImagePlugin
 
 fitz.TOOLS.mupdf_display_errors(False)
 fitz.TOOLS.mupdf_display_warnings(False)
@@ -82,13 +83,15 @@ class Overlay:
 @dataclass(frozen=True)
 class Erase:
     """Original text touching `rect` (base space) is removed. With a fill color the area is
-    also painted over, for scans. rect is None when only links change."""
+    also painted over, for scans, and its pixels are wiped from the picture when saving.
+    rect is None when only links change."""
     rect: tuple
     fill: tuple = None
     art: tuple = ()         # areas whose line drawing (underlines) goes too
     put: tuple = ()         # overlays drawn as part of the page: the rest of a line of text, or
                             # a scanned word recolored to look like a link
     area: tuple = None      # which scanned word a change with no rect is about
+    under: tuple = ()       # (area, color) of picture hidden by `put`, wiped when saving
     links: tuple = ()       # (area, address or None for a new link, new address or None to remove it)
 
 
@@ -168,7 +171,7 @@ def link_at(page, x, y):
 
 def erase(pg, cuts, later=None):
     """Apply cuts to a page. With a list for `later`, text to put back that no later cut
-    touches is added to it instead of being drawn."""
+    touches is added to it instead of being drawn, and pictures lose what was painted over."""
     m, turned = pg.derotation_matrix, pg.rotation
     pg.set_rotation(0)
     batch = []
@@ -176,7 +179,7 @@ def erase(pg, cuts, later=None):
         batch.append(c)
         if c.put or c is cuts[-1]:
             pg = pg.parent.reload_page(pg)      # otherwise link positions are out of date
-            _erase(pg, batch, m)
+            _erase(pg, batch, m, wipe=later is not None)
             for ov in c.put:
                 box = fitz.Rect(_box(ov))
                 areas = [r for d in cuts[n + 1:] for r in (d.rect, *d.art, *(k[0] for k in d.links),
@@ -195,7 +198,7 @@ def _box(ov):
     return ov.cx - w / 2, ov.cy - h / 2, ov.cx + w / 2, ov.cy + h / 2
 
 
-def _erase(pg, cuts, m):
+def _erase(pg, cuts, m, wipe=False):
     links = pg.get_links()
     same = lambda k, uri, r: k.get("uri") == uri and max(abs(x - y) for x, y in zip(k["from"], r)) < .6
     for c in cuts:
@@ -221,6 +224,10 @@ def _erase(pg, cuts, m):
             pg.add_redact_annot(fitz.Rect(r) * m, fill=False, cross_out=False)
         pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, text=fitz.PDF_REDACT_TEXT_NONE,
                             graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+    if wipe:
+        spots = [(c.rect, c.fill) for c in cuts if c.fill] + [u for c in cuts for u in c.under]
+        if spots:
+            _wipe(pg, [(fitz.Rect(r) * m, color) for r, color in spots])
     have = pg.get_links()
     for k in links:         # removing text also drops links around it; put those back
         if not any(same(h, k.get("uri"), k["from"]) for h in have):
@@ -228,6 +235,94 @@ def _erase(pg, cuts, m):
     for c in cuts:
         if c.fill:
             pg.draw_rect(fitz.Rect(c.rect) * m, color=None, fill=c.fill)
+
+
+def _wipe(pg, spots):
+    """Remove the picture inside spots [(rect, color)] from the file, not just from view."""
+    doc = pg.parent
+    before = {i[0]: i for i in pg.get_images(full=True)}
+    if not before:
+        return
+    for r, _ in spots:
+        pg.add_redact_annot(r, fill=False, cross_out=False)
+    # MuPDF gives this page its own copy of each picture, with the pixels blanked.
+    pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, text=fitz.PDF_REDACT_TEXT_NONE,
+                        graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+    doc.xref_set_key(pg.xref, "Thumb", "null")
+    placed = {}
+    for i in pg.get_image_info(xrefs=True):
+        placed.setdefault(i["xref"], []).append(fitz.Matrix(i["transform"]))
+    for i in {i[0]: i for i in pg.get_images(full=True) if i[0] not in before}.values():
+        xref, w, h, bits = i[0], i[2], i[3], i[4]
+        areas = [(r * ~m, color) for m in placed.get(xref, ()) if abs(m.a * m.d - m.b * m.c) > 1e-9
+                 for r, color in spots]
+        # Layered scans keep the shapes of the letters in a mask.
+        for key in ("SMask", "Mask"):
+            kind, v = doc.xref_get_key(xref, key)
+            if kind == "xref":
+                _wipe_mask(doc, xref, key, int(v.split()[0]), [a for a, _ in areas])
+        if bits == 8:
+            _repack(doc, xref, w, h, areas, [b for b in before.values() if b[2:4] == (w, h)])
+
+
+def _pixels(area, w, h, grow=1):
+    """An area of a picture's unit square as (x0, y0, x1, y1) in its pixels."""
+    return (max(0, math.floor(area.x0 * w) - grow), max(0, math.floor(area.y0 * h) - grow),
+            min(w, math.ceil(area.x1 * w) + grow), min(h, math.ceil(area.y1 * h) + grow))
+
+
+def _wipe_mask(doc, image, key, mask, areas):
+    get = lambda k: doc.xref_get_key(mask, k)[1]
+    w, h = int(get("Width")), int(get("Height"))
+    bits = 1 if get("ImageMask") == "true" else int(get("BitsPerComponent"))
+    data, row = doc.xref_stream(mask), (w * bits + 7) // 8
+    if bits not in (1, 8) or len(data) < row * h:       # an unusual kind; showing it whole gives nothing away
+        doc.xref_set_key(image, key, "null")
+        return
+    img = np.frombuffer(data, np.uint8)[:row * h].reshape(h, row)
+    img = np.unpackbits(img, axis=1) if bits == 1 else img.copy()
+    flip = get("Decode").strip("[ ").startswith("1")
+    off = (1 if key == "Mask" else 0) ^ flip            # the value that leaves the picture out
+    for a in areas:
+        x0, y0, x1, y1 = _pixels(a, w, h)
+        img[y0:y1, x0:x1] = off * (255 if bits == 8 else 1)
+    new = doc.get_new_xref()                            # other pages may use the old one
+    doc.update_object(new, doc.xref_object(mask))
+    for k in ("Filter", "DecodeParms"):
+        doc.xref_set_key(new, k, "null")
+    doc.update_stream(new, (np.packbits(img, axis=1) if bits == 1 else img).tobytes())
+    doc.xref_set_key(image, key, f"{new} 0 R")
+
+
+def _repack(doc, xref, w, h, areas, olds):
+    """Color the blanked pixels like the paper, and compress the picture as it was before."""
+    data = doc.xref_stream(xref)
+    n = len(data) // (w * h)
+    if n not in (1, 3) or len(data) != w * h * n:
+        return
+    img = np.frombuffer(data, np.uint8).reshape(h, w, n).copy()
+    for a, color in areas:
+        x0, y0, x1, y1 = _pixels(a, w, h)
+        part = img[y0:y1, x0:x1]
+        tone = [round(255 * c) for c in color]
+        part[(part == 255).all(axis=2)] = tone if n == 3 else round(sum(tone) / 3)
+    old = next((b for b in olds if b[8] in ("DCTDecode", "JPXDecode")), None)
+    if not old:
+        doc.update_stream(xref, img.tobytes())
+        return
+    how = dict(quality=90)
+    if old[8] == "DCTDecode":       # with the scan's own settings the rest hardly changes
+        try:
+            jpg = Image.open(io.BytesIO(doc.xref_stream_raw(old[0])))
+            if len(jpg.getbands()) == n:
+                how = dict(qtables=jpg.quantization, subsampling=JpegImagePlugin.get_sampling(jpg) if n == 3 else -1)
+        except Exception:           # wrapped in another filter, or damaged
+            pass
+    raw = io.BytesIO()
+    Image.fromarray(img if n == 3 else img[:, :, 0]).save(raw, "JPEG", **how)
+    doc.update_stream(xref, raw.getvalue(), compress=False)
+    doc.xref_set_key(xref, "Filter", "/DCTDecode")
+    doc.xref_set_key(xref, "DecodeParms", "null")
 
 
 def _place(pg, ov, derot, base):

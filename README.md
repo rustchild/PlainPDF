@@ -118,3 +118,7 @@ This makes `dist\Plain PDF.zip`, which includes Python and Tesseract. You need T
 | `PlainPDF.cs` | Source for `PlainPDF.exe` |
 
 Each `test_*.py` file is a separate set of checks. Run one directly, for example `python test_engine.py`. The print tests write to files and never use paper.
+
+## License
+
+Plain PDF is free software under the [GNU AGPL v3](LICENSE). You can use, share and change it, as long as you share your version of the code on the same terms. The download also includes other free software, such as PyMuPDF and Tesseract; their licenses are in its `licenses` folder.

@@ -1,11 +1,111 @@
 # Plain PDF
 
-Double-click `PlainPDF.exe` (or drop a PDF on it). It needs Python with pymupdf, pillow, numpy and pywin32, plus Tesseract for OCR.
+A small PDF app for Windows that covers the everyday jobs: read, fix text, fill things in, scan, and print. It has no account, no subscription and no ads, and your files stay on your PC.
 
-- `app.pyw` window, `theme.py` colors, icons and controls, `printwin.py` print window, `printing.py` Windows printing, `label.py` finding a shipping label on a page, `engine.py` PDF editing and OCR, `scanner.py` WIA flatbed scanning, `dropfiles.py` drag and drop, `snap.py` lining up and matching new text, `retype.py` Replace text and font matching, `links.py` how links follow edited text, `shift.py` closing the gap after removing a word from a scan
-- `python test_engine.py`, `python test_retype.py`, `python test_links.py`, `python test_shift.py`, `python test_print.py`, `python test_label.py` (these print to files, never paper) and `python test_snap.py` run the checks; `python build_launcher.py` rebuilds the exe and icon (rerun if Python moves)
-- `register.ps1` tells Windows that Plain PDF opens and prints PDFs (this user only, `-Remove` undoes it). Rerun it if this folder moves. The default itself can only be picked in Settings
-- `python build_portable.py` makes `dist/Plain PDF` and its zip: the app with its own Python and Tesseract, for PCs that have neither. Rerun it after changing the app
-- Added text and images stay movable until the file is closed; saving writes them permanently into the PDF
-- Unexpected errors are logged to `error.log`
-- Replace text removes the old word from the PDF (leave the new text blank to only remove it); on scans it is painted over, so the original pixels stay inside the file
+![Plain PDF with a flyer open and the Replace text box showing](docs/screenshot.png)
+
+## What it does
+
+- **Read:** zoom, rotate, search, and follow links.
+- **Add text and images:** new text lines up with what's next to it, such as a blank line on a form, and copies its font and size.
+- **Replace text:** change or remove words already on the page, in a matching font. You can also add or change links.
+- **Scan:** build a PDF page by page from a flatbed scanner.
+- **Recognize text (OCR):** make scanned pages searchable, so you can also copy and replace their text.
+- **Organize pages:** add pages from a scanner or another file, and reorder, rotate or delete them.
+- **Print:** fit to page, actual size or a custom scale. **This is a label** prints just the shipping label from a full page, sized for a label printer.
+
+## Install
+
+You need 64-bit Windows 10 or 11 and [Python 3.11](https://www.python.org/downloads/) or newer.
+
+1. Download this repository and put the folder where you want to keep it.
+2. In that folder, install the Python packages:
+
+   ```powershell
+   python -m pip install pymupdf pillow numpy pywin32
+   ```
+
+3. Create `PlainPDF.exe`:
+
+   ```powershell
+   python build_launcher.py
+   ```
+
+4. For OCR, also install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki). Everything else works without it.
+
+Then double-click `PlainPDF.exe`, or drop a PDF on it.
+
+### Make it your default PDF app
+
+1. Register it with Windows, for your user account only:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\register.ps1
+   ```
+
+2. Open **Settings > Apps > Default apps**, search for `.pdf`, and choose **Plain PDF**.
+
+If you move the folder, run `register.ps1` again. If you move or reinstall Python, run `build_launcher.py` again. To unregister, add `-Remove` to the end of the command in step 1.
+
+### Use it on a PC without Python
+
+```powershell
+python build_portable.py
+```
+
+This makes `dist\Plain PDF.zip` (about 100 MB), which includes Python and Tesseract. Unzip it on the other PC and run `PlainPDF.exe`. You need Tesseract installed on your own PC to build it.
+
+## How to
+
+| To do this | Do this |
+| --- | --- |
+| Add text | Click **Add text**, click the page, and type. Press Ctrl+Enter when you're done. |
+| Change a word | Double-click the word, then click **Replace text**. |
+| Remove a word | Do the same, but leave the box blank. |
+| Make a word a link | Do the same, and fill in **Links to**. |
+| Follow a link | Right-click it. |
+| Scan several pages | Click **Scan**. After each page it asks if you want another. |
+| Combine PDFs | Drop a second PDF on the window and choose **Append**, or click **Add page**. |
+| Reorder pages | Drag the small pages on the left. |
+| Print a shipping label | Click **Print**, then check **This is a label**. |
+
+### Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+O, Ctrl+S, Ctrl+P | Open, save, print |
+| Ctrl+Shift+S | Save as |
+| Ctrl+F | Find |
+| Ctrl+T, Ctrl+I, Ctrl+H | Add text, add image, replace text |
+| Ctrl+Shift+A, Ctrl+Shift+N | Add page, scan |
+| Ctrl+R, Ctrl+Shift+R | Rotate right, rotate left |
+| Ctrl+Shift+Up, Ctrl+Shift+Down | Move the page up, down |
+| Ctrl+0, Ctrl+1, Ctrl+2 | Fit page, actual size, fit width |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+
+## Good to know
+
+- **Don't use Replace text to hide private information on a scan.** It paints over the old words, but the original image stays inside the file. In a regular PDF, the old words really are removed.
+- Text and images you add can be moved until you close the file. After that they're a permanent part of the page.
+- OCR reads English only.
+- Scanning uses the scanner's flatbed, not its document feeder. The scanner needs its normal Windows driver.
+- If something goes wrong, look for details in `error.log`, in the app's folder.
+
+## For developers
+
+| File | What it handles |
+| --- | --- |
+| `app.pyw` | Main window |
+| `theme.py` | Colors, icons and controls |
+| `engine.py` | PDF editing, saving and OCR |
+| `retype.py` | Replacing text and matching fonts |
+| `shift.py` | Closing the gap after a word is removed from a scan |
+| `snap.py` | Lining up and matching new text |
+| `links.py` | Keeping links in step with edited text |
+| `scanner.py` | Scanning |
+| `printwin.py`, `printing.py` | Print window, Windows printing |
+| `label.py` | Finding the shipping label on a page |
+| `dropfiles.py` | Drag and drop |
+| `PlainPDF.cs` | Source for `PlainPDF.exe` |
+
+Each `test_*.py` file is a separate set of checks. Run one directly, for example `python test_engine.py`. The print tests write to files and never use paper.

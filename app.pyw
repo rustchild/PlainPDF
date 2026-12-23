@@ -215,7 +215,7 @@ class App(tk.Tk):
         add("save", "save", "Save", self.save, "Save (Ctrl+S)")
         add("print", "print", "Print", self.ask_print, "Print (Ctrl+P)")
         sep(bar, 40)
-        add("text", "add-text", "Add text", self.toggle_text, "Click, then click on the page to type (Ctrl+T)")
+        add("text", "add-text", "Add text", self.toggle_text, "Click each spot you want to type in. Click here again to stop (Ctrl+T)")
         add("image", "add-image", "Add image", self.ask_image, "Place a picture on this page (Ctrl+I)")
         add("replace", "replace", "Replace text", self.start_replace,
             "Select a word on the page (double-click it), then click here (Ctrl+H)")
@@ -443,7 +443,7 @@ class App(tk.Tk):
         if self.ocr_total:
             text = f"Recognizing text… {self.ocr_done} of {self.ocr_total} pages"
         elif self.tool == "text":
-            text = "Click a blank line, a label or any spot. It lines up and matches nearby text. Alt+click places it exactly."
+            text = "Click each spot to fill in. Press Esc or click Add text to stop. Alt+click places text exactly where you click."
         elif self.tsel:
             text = "Ctrl+C copies. Replace text (Ctrl+H) changes it."
         elif self.sel:
@@ -1177,10 +1177,12 @@ class App(tk.Tk):
             return
         at = self.locate(e)
         if self.tool == "text":
-            if at:
-                self.set_tool(None)
-                self.sel = None
-                self.place_text(*at, snapping=not e.state & 0x20000)
+            exact = bool(e.state & 0x20000)
+            ov = at and self.overlay_at(*at)
+            if ov and ov.kind == "text" and not exact:
+                self.edit_overlay(at[0], ov)        # fix something typed a moment ago
+            elif at:
+                self.place_text(*at, snapping=not exact)
             return
         ov = at and self.overlay_at(*at)
         old, self.sel, self.tsel = self.sel, ov.uid if ov else None, None
@@ -1255,6 +1257,8 @@ class App(tk.Tk):
             self.retext(i, ov, wrap=d["wrap"] - 2 * E.PAD)
 
     def double_click(self, e):
+        if self.tool == "text":
+            return
         at = self.locate(e)
         ov = at and self.overlay_at(*at)
         self.drag = None
@@ -1303,12 +1307,11 @@ class App(tk.Tk):
             except Exception:       # never let a strange page stop someone from typing
                 self.log(traceback.format_exc())
         extra, picked = {}, self.picked
-        self.picked = False
         if spot and spot.props and not picked:
             p = spot.props
             self.show_format(p)
             extra = dict(whole=True, track=p.get("track"), family=p["family"])
-        elif not picked:
+        else:
             self.settings.update(self.mine)
             self.sync_format()
         size = self.settings["size"]
@@ -1369,7 +1372,7 @@ class App(tk.Tk):
     def apply_format(self):
         self.sync_format()
         self.mine = {k: self.settings[k] for k in LOOK}
-        self.picked = self.tool == "text"       # chosen just before clicking: use it as is
+        self.picked = self.tool == "text"       # chosen while filling things in: use it from here on
         if self.editor:
             self.style_editor()
             self.editor["box"].focus_set()
@@ -1413,11 +1416,13 @@ class App(tk.Tk):
                            extra=extra if extra is not None else dict(ov.props) if ov else {})
         box.bind("<KeyRelease>", lambda e: self.fit_editor())
         box.bind("<<Paste>>", lambda e: self.after_idle(self.fit_editor))
-        for keys in ("<Escape>", "<Control-Return>", "<Control-KP_Enter>"):
+        for keys in ("<Control-Return>", "<Control-KP_Enter>"):
             box.bind(keys, lambda e: (self.end_edit(), "break")[1])
+        # Esc finishes the text; with nothing typed, it leaves Add text as well.
+        box.bind("<Escape>", lambda e: (self.end_edit() if box.get("1.0", "end").strip() else self.escape(), "break")[1])
         self.style_editor()
         box.focus_set()
-        self.say("Type your text. Press Ctrl+Enter or click elsewhere when done.", 0)
+        self.say("Type your text, then press Ctrl+Enter or click elsewhere.", 0)
         self.refresh()
 
     def style_editor(self):
@@ -1460,6 +1465,13 @@ class App(tk.Tk):
 
     def end_edit(self):
         """Finish typing, if we are, and turn it into an overlay."""
+        typing = self.editor is not None
+        self.finish_edit()
+        if typing and self.tool == "text":      # on to the next spot, so later choices don't change this one
+            self.sel = None
+            self.refresh()
+
+    def finish_edit(self):
         self.close_replacer()
         ed = self.editor
         if not ed:
@@ -1549,6 +1561,8 @@ class App(tk.Tk):
             self.say("Windows has no app set up to open that link.")
 
     def start_replace(self):
+        if self.tool:
+            self.set_tool(None)
         self.end_edit()
         if not self.editable():
             return

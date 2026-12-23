@@ -68,6 +68,7 @@ This makes `dist\Plain PDF.zip`, which includes Python and Tesseract. You need T
 | To do this | Do this |
 | --- | --- |
 | Fill in a form or add text | Click **Add text**, then click each spot and type. It stays on until you press Esc or click **Add text** again. |
+| Move text you added | Drag it. While you're still typing, drag the green handle on its left. |
 | Change a word | Double-click the word, then click **Replace text**. |
 | Remove a word | Do the same, but leave the box blank. |
 | Make a word a link | Do the same, and fill in **Links to**. |

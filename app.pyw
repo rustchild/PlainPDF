@@ -443,7 +443,7 @@ class App(tk.Tk):
         if self.ocr_total:
             text = f"Recognizing text… {self.ocr_done} of {self.ocr_total} pages"
         elif self.tool == "text":
-            text = "Click each spot to fill in. Press Esc or click Add text to stop. Alt+click places text exactly where you click."
+            text = "Click each spot to fill in. Drag added text to move it, click it to edit. Esc stops. Alt+click skips lining up."
         elif self.tsel:
             text = "Ctrl+C copies. Replace text (Ctrl+H) changes it."
         elif self.sel:
@@ -1156,7 +1156,8 @@ class App(tk.Tk):
             return
         at, cur = self.locate(e), ""
         if self.tool == "text":
-            cur = "xterm" if at else ""
+            ov = at and self.overlay_at(*at)
+            cur = "fleur" if ov and ov.kind == "text" else "xterm" if at else ""
         elif self.sel and (h := self.handle_at(e)):
             cur = {"wrap": "sb_h_double_arrow", "nw": "size_nw_se", "se": "size_nw_se"}.get(h, "size_ne_sw")
         elif at and self.overlay_at(*at):
@@ -1180,7 +1181,8 @@ class App(tk.Tk):
             exact = bool(e.state & 0x20000)
             ov = at and self.overlay_at(*at)
             if ov and ov.kind == "text" and not exact:
-                self.edit_overlay(at[0], ov)        # fix something typed a moment ago
+                # Drag it to move it; a plain click opens it for editing.
+                self.drag = dict(kind="move", i=at[0], ov=ov, x=e.x, y=e.y, live=False, click=True)
             elif at:
                 self.place_text(*at, snapping=not exact)
             return
@@ -1243,6 +1245,9 @@ class App(tk.Tk):
     def mouse_up(self, e):
         d, self.drag = self.drag, None
         self.cv.delete("ghost")
+        if d and not d["live"] and d.get("click"):
+            self.edit_overlay(d["i"], d["ov"])
+            return
         if not d or not d["live"] or d["kind"] == "select":
             return
         if not self.editable():
@@ -1251,6 +1256,9 @@ class App(tk.Tk):
         if d["kind"] == "move":
             vx, vy = E.to_view(self.pages[i], ov.cx, ov.cy)
             self.move_overlay(i, ov, vx + (e.x - d["x"]) / s, vy + (e.y - d["y"]) / s)
+            if self.tool == "text":     # still adding text, so nothing stays selected
+                self.sel = None
+                self.refresh()
         elif d["kind"] == "size":
             self.move_overlay(i, ov, *d["c"], d["k"])
         else:
@@ -1411,7 +1419,12 @@ class App(tk.Tk):
         if ov:
             box.insert("1.0", ov.props["text"])
         win = self.cv.create_window(ox + x * s, oy + y * s, window=box, anchor="nw", tags="editor")
-        self.editor = dict(box=box, win=win, i=i, x=x, y=y, ov=ov, uid=ov.uid if ov else None,
+        grip = tk.Canvas(self.cv, width=T.px(12), height=10, bg=ACCENT, highlightthickness=0, cursor="fleur")
+        Tip(grip, "Drag to move this text")
+        grip.bind("<ButtonPress-1>", self.grip_down)
+        grip.bind("<B1-Motion>", self.grip_drag)
+        hold = self.cv.create_window(0, 0, window=grip, anchor="ne", tags="editor")
+        self.editor = dict(grip=grip, hold=hold, moved=(0, 0), box=box, win=win, i=i, x=x, y=y, ov=ov, uid=ov.uid if ov else None,
                            wrap=ov.props.get("wrap") if ov else None, base=base,
                            extra=extra if extra is not None else dict(ov.props) if ov else {})
         box.bind("<KeyRelease>", lambda e: self.fit_editor())
@@ -1434,14 +1447,33 @@ class App(tk.Tk):
             style = "bold"
         if ed["base"] is not None:      # changing the size keeps the letters on their line
             ed["y"] = ed["base"] - E.PAD - face.ascender * s["size"]
-            ox, oy = self.origin(ed["i"])
-            self.cv.coords(ed["win"], ox + ed["x"] * self.scale, oy + ed["y"] * self.scale)
         # Keep pale text readable while typing.
         light = sum(int(s["color"][n:n + 2], 16) for n in (1, 3, 5)) > 600
         ed["box"].configure(font=(family, -max(1, round(s["size"] * self.scale)), style),
                             fg=s["color"], insertbackground="white" if light else "black",
                             bg="#4a4e55" if light else "white")
+        self.place_editor()
         self.fit_editor()
+
+    def place_editor(self):
+        ed, (ox, oy) = self.editor, self.origin(self.editor["i"])
+        for n in ("win", "hold"):
+            self.cv.coords(ed[n], ox + ed["x"] * self.scale, oy + ed["y"] * self.scale)
+
+    def grip_down(self, e):
+        self.editor["from"] = e.x_root, e.y_root
+
+    def grip_drag(self, e):
+        """Move the text being typed."""
+        ed, (w, h) = self.editor, self.pages[self.editor["i"]].size
+        x, y = (max(0, min(ed[k] + (now - was) / self.scale, top - 10))
+                for k, now, was, top in (("x", e.x_root, ed["from"][0], w), ("y", e.y_root, ed["from"][1], h)))
+        dx, dy = x - ed["x"], y - ed["y"]
+        ed["from"] = ed["from"][0] + dx * self.scale, ed["from"][1] + dy * self.scale
+        ed.update(x=x, y=y, moved=(ed["moved"][0] + dx, ed["moved"][1] + dy))
+        if ed["base"] is not None:
+            ed["base"] += dy
+        self.place_editor()
 
     def fit_editor(self):
         ed = self.editor
@@ -1454,7 +1486,14 @@ class App(tk.Tk):
         w = ed["wrap"] or max([font.text_length(t, p["size"]) for t in lines] + [p["size"] * 2]) + p["size"]
         h = len(lines) * (font.ascender - font.descender) * p["size"]
         ed["box"].configure(wrap="word" if ed["wrap"] else "none")
-        self.cv.itemconfigure(ed["win"], width=int((w + 2 * E.PAD) * s) + 4, height=int((h + 2 * E.PAD) * s) + 4)
+        high = int((h + 2 * E.PAD) * s) + 4
+        self.cv.itemconfigure(ed["win"], width=int((w + 2 * E.PAD) * s) + 4, height=high)
+        self.cv.itemconfigure(ed["hold"], height=high)
+        ed["grip"].delete("all")
+        n, d = T.px(6), max(1, T.px(1))
+        for y in range(high // 2 - n, high // 2 + n + 1, n):
+            for x in (T.px(4), T.px(8)):
+                ed["grip"].create_rectangle(x - d, y - d, x + d, y + d, fill="white", width=0)
 
     def edit_props(self, ed):
         """Props for what's being typed: the toolbar's, plus the matched font's spacing."""
@@ -1465,9 +1504,14 @@ class App(tk.Tk):
 
     def end_edit(self):
         """Finish typing, if we are, and turn it into an overlay."""
-        typing = self.editor is not None
+        ed, before = self.editor, len(self.undo_stack)
         self.finish_edit()
-        if typing and self.tool == "text":      # on to the next spot, so later choices don't change this one
+        if ed and ed["ov"] and any(ed["moved"]) and (ov := self.sel_overlay()):
+            i = ed["i"]
+            vx, vy = E.to_view(self.pages[i], ov.cx, ov.cy)
+            self.move_overlay(i, ov, vx + ed["moved"][0], vy + ed["moved"][1])
+            del self.undo_stack[before + 1:]        # edited and moved: one step to undo
+        if ed and self.tool == "text":      # on to the next spot, so later choices don't change this one
             self.sel = None
             self.refresh()
 
@@ -1478,8 +1522,9 @@ class App(tk.Tk):
             return
         self.editor = None
         text = ed["box"].get("1.0", "end-1c").rstrip()
-        self.cv.delete(ed["win"])
+        self.cv.delete(ed["win"], ed["hold"])
         ed["box"].destroy()
+        ed["grip"].destroy()
         self.cv.focus_set()
         i, old = ed["i"], ed["ov"]
         props = self.edit_props(ed)

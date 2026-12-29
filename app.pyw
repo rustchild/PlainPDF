@@ -3,6 +3,7 @@ import bisect
 import ctypes
 import ctypes.wintypes
 import json
+import math
 import os
 import queue
 import re
@@ -12,6 +13,7 @@ import threading
 import tkinter as tk
 import traceback
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
@@ -59,6 +61,25 @@ PDF_TYPES = [("PDF files", "*.pdf")]
 LOOK = ("family", "size", "bold", "italic", "color")
 
 
+_helpers = ThreadPoolExecutor(4)
+
+
+def stretch(img, size, box):
+    """Resize part of a picture, in strips on several processor cores at once."""
+    (w, h), (x0, y0, x1, y1) = size, box
+    n = 4 if w * h > 400_000 else 1
+    cuts = [h * i // n for i in range(n + 1)]
+    k = (y1 - y0) / h
+    strips = _helpers.map(lambda c: img.resize((w, c[1] - c[0]), Image.BILINEAR, (x0, y0 + c[0] * k, x1, min(y1, y0 + c[1] * k))),
+                          zip(cuts, cuts[1:]))
+    if n == 1:
+        return next(strips)
+    out = Image.new(img.mode, size)
+    for y, strip in zip(cuts, strips):
+        out.paste(strip, (0, y))
+    return out
+
+
 class App(tk.Tk):
     def __init__(self, path=None, near=None):
         super().__init__()
@@ -78,7 +99,8 @@ class App(tk.Tk):
         self.ocr_total = self.ocr_done = 0
         self.ocr_pending = {}
         self.scan_win = self.pin = self.tdrag = self.replacer = None
-        self.refresh_job = self.flash_job = None
+        self.refresh_job = self.flash_job = self.thumb_job = self.settle_job = None
+        self.thumbs_shown, self.quick = None, {}        # quick: {page index: (what it shows, picture)}
 
         self.title(APP)
         if near:        # opened from another window: sit just off its corner
@@ -96,6 +118,7 @@ class App(tk.Tk):
         self.changed(layout=True)
         self.deiconify()
         T.color_title(self)
+        T.calm_resizing(self)
         if self.settings["maximized"]:
             self.state("zoomed")
         self.update()
@@ -321,14 +344,14 @@ class App(tk.Tk):
 
         def side_scrolled(a, b):
             ssb.set(a, b)
-            self.after_idle(self.draw_thumbs)
+            self.refresh_thumbs()
         self.side.configure(yscrollcommand=side_scrolled)
         self.side.bind("<ButtonPress-1>", self.thumb_down)
         self.side.bind("<B1-Motion>", self.thumb_drag)
         self.side.bind("<ButtonRelease-1>", self.thumb_up)
         self.side.bind("<Button-3>", self.thumb_menu)
         self.side.bind("<MouseWheel>", self.side_wheel)
-        self.side.bind("<Configure>", lambda e: self.draw_thumbs())
+        self.side.bind("<Configure>", lambda e: self.refresh_thumbs())
 
         tk.Frame(body, bg=LINE, width=1).pack(side="left", fill="y")
         main = tk.Frame(body, bg=SIDE)
@@ -532,6 +555,7 @@ class App(tk.Tk):
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.cache.clear()
+        self.thumbs_shown = None
         self.thumbs.clear()
         self.ocr_pending.clear()
         self.sel, self.cur, self.fit = None, 0, "width"
@@ -693,8 +717,6 @@ class App(tk.Tk):
             y += h + gap
         self.full_h = max(y, vh)
         self.cv.configure(scrollregion=(0, 0, self.full_w, self.full_h))
-        for i in list(self.shown):
-            self.drop(i)
         if anchor and anchor[0] < len(self.pages):
             i, px, py, sx, sy = anchor
             x0, y0 = self.origin(i)
@@ -719,7 +741,11 @@ class App(tk.Tk):
 
     def redraw(self):
         self.refresh()
-        self.draw_thumbs()
+        self.refresh_thumbs()
+
+    def refresh_thumbs(self):
+        if not self.thumb_job:
+            self.thumb_job = self.after_idle(self.draw_thumbs)
 
     def refresh(self):
         if not self.refresh_job:
@@ -758,11 +784,33 @@ class App(tk.Tk):
         key = (p.src, p.index, p.rot, p.erased, s, clip)
         if key in self.cache:
             self.cache.move_to_end(key)
+        elif self.settle_job and (old := next((k for k in reversed(self.cache) if k[:4] == key[:4]), None)):
+            return self.stretched(i, old)
         else:
             self.cache[key] = E.render_base(p, s, clip)
             while len(self.cache) > 10:
                 self.cache.popitem(last=False)
         return self.cache[key], *off
+
+    def stretched(self, i, old):
+        """Like base_image, but made from an earlier drawing at another zoom: a little soft, but
+        quick enough to keep up while the window is being resized."""
+        img, s, (w, h), (ox, oy) = self.cache[old], self.scale, self.dim[i], self.origin(i)
+        vx0, vy0, vx1, vy1 = self.view_rect()
+        px, py = (old[5][0], old[5][1]) if old[5] else (0, 0)
+        k = old[4] / s          # old pixels per new one
+        # Only what's on screen, and only where the old drawing has something to show.
+        x0, y0 = (max(0, int(v - o), math.ceil(p * s)) for v, o, p in ((vx0, ox, px), (vy0, oy, py)))
+        x1 = min(w, math.ceil(vx1 - ox), int(px * s + img.width / k + .5))
+        y1 = min(h, math.ceil(vy1 - oy), int(py * s + img.height / k + .5))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        box = [(x0 - px * s) * k, (y0 - py * s) * k, (x1 - px * s) * k, (y1 - py * s) * k]
+        box = max(0, box[0]), max(0, box[1]), min(img.width, box[2]), min(img.height, box[3])
+        key = old, x0, y0, x1, y1, s
+        if self.quick.get(i, (None,))[0] != key:
+            self.quick[i] = key, stretch(img, (x1 - x0, y1 - y0), box)
+        return self.quick[i][1], x0, y0
 
     def marks(self, i):
         """[(box in points, color)] to highlight on page i."""
@@ -812,11 +860,15 @@ class App(tk.Tk):
             img, dx, dy = got
             p, marks = self.pages[i], self.marks(i)
             hide = self.editor["uid"] if self.editor else None
+            x, y = self.origin(i)
             sig = (id(img), dx, dy, s, marks, p.erased, tuple(o.uid for o in p.overlays), p.rot, hide)
             if i in self.shown and self.shown[i][0] == sig:
+                _, keep, (wx, wy) = self.shown[i]
+                if (wx, wy) != (x, y):
+                    self.cv.move(f"p{i}", x - wx, y - wy)
+                    self.shown[i] = (sig, keep, (x, y))
                 continue
             self.drop(i)
-            x, y = self.origin(i)
             w, h = self.dim[i]
             tag = f"p{i}"
             for n, shade in ((4, "#d2dadb"), (3, "#c9d2d4"), (2, "#bec9cb")):       # a soft shadow
@@ -844,7 +896,7 @@ class App(tk.Tk):
                     keep.append(im)
                     self.cv.create_image(x + px, y + py, image=im, anchor="nw",
                                          tags=(tag, f"o{ov.uid}"))
-            self.shown[i] = (sig, keep)
+            self.shown[i] = (sig, keep, (x, y))
         self.draw_handles()
         self.cv.tag_raise("editor")
         self.cv.tag_raise("replacer")
@@ -869,14 +921,19 @@ class App(tk.Tk):
     # ------------------------------------------------------------ thumbnails
 
     def draw_thumbs(self):
+        if self.thumb_job:
+            self.after_cancel(self.thumb_job)
+            self.thumb_job = None
         c, k = self.side, self.k
-        c.delete("all")
-        self.thumb_keep = []
-        if not self.pages:
-            return
         y0 = c.canvasy(0)
         first = max(0, int(y0 // self.th))
         last = min(len(self.pages), int((y0 + c.winfo_height()) // self.th) + 1)
+        want = (first, last, self.cur, self.pages)
+        if self.thumbs_shown and want[:3] == self.thumbs_shown[:3] and want[3] is self.thumbs_shown[3]:
+            return
+        self.thumbs_shown = want
+        c.delete("all")
+        self.thumb_keep = []
         for i in range(first, last):
             p, y = self.pages[i], i * self.th
             key = (p.src, p.index, p.rot, p.erased, tuple(o.uid for o in p.overlays if o.kind != "ocr"))
@@ -994,7 +1051,16 @@ class App(tk.Tk):
         self.cv.coords("welcome", self.cv.winfo_width() // 2, self.cv.winfo_height() // 2)
         if self.pages:
             self.end_edit()
+            if self.settle_job:
+                self.after_cancel(self.settle_job)
+            self.settle_job = self.after(150, self.settled)
             self.relayout(self.anchor_top())
+
+    def settled(self):
+        """The window has stopped changing size: draw the pages sharply."""
+        self.settle_job = None
+        self.quick.clear()
+        self.refresh()
 
     def anchor_top(self):
         i = self.cur

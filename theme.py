@@ -276,6 +276,19 @@ class Dialog(tk.Toplevel):
         self.focus_set()
 
 
+def calm_resizing(window):
+    """Stop Windows repainting every control each time a window changes size, which makes
+    resizing choppy. Tk's controls already redraw when their own size changes."""
+    GCL_STYLE, REDRAW = -26, 0x3        # CS_HREDRAW | CS_VREDRAW
+    user = ctypes.WinDLL("user32")
+    get = getattr(user, "GetClassLongPtrW", user.GetClassLongW)     # the plain names are for 32-bit Windows
+    put = getattr(user, "SetClassLongPtrW", user.SetClassLongW)
+    get.argtypes, get.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_size_t
+    put.argtypes, put.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_size_t
+    for h in (int(window.wm_frame(), 16), window.winfo_id()):       # Tk's two kinds of window
+        put(h, GCL_STYLE, get(h, GCL_STYLE) & ~REDRAW)
+
+
 def color_title(win):
     """Windows 11: the title bar in the app's own color."""
     try:
@@ -303,8 +316,18 @@ def apply(root, scale):
         _keep.append(ImageTk.PhotoImage(im, master=root))
         return _keep[-1]
 
+    def solid(im, back):
+        """The picture on its background. Windows blends see-through tiles slowly."""
+        out = Image.new("RGBA", im.size, back)
+        out.alpha_composite(im)
+        return pic(out.convert("RGB"))
+
+    # Ttk fills a control by repeating the middle of its picture, so big pictures draw faster:
+    # small ones made resizing the window choppy. least: the size they may shrink to.
+    least = dict(width=px(24), height=px(24))
+
     def box(fill, line=None, r=5, width=1):
-        return pic(rounded(px(24), px(24), px(r), fill, line, width))
+        return solid(rounded(px(320), px(60), px(r), fill, line, width), BAR)
 
     st.configure(".", background=BAR, foreground=INK, font=UI, bordercolor=LINE, focuscolor=BAR)
     edge = "#c3cfd1"
@@ -316,7 +339,7 @@ def apply(root, scale):
         st.element_create(f"{name}.box", "image", box(normal, line), ("disabled", box(off, line and LINE)),
                           ("pressed", box(down, line)), ("focus", "active", box(hot, DEEP if name != "Accent" else "#04403d")),
                           ("active", box(hot, line)), ("focus", box(normal, ACCENT if name != "Accent" else "#04403d")),
-                          border=px(8), padding=0, sticky="nsew")
+                          border=px(8), padding=0, sticky="nsew", **least)
         style = "TButton" if name == "Plain" else name + ".TButton"
         st.layout(style, [(f"{name}.box", {"sticky": "nsew", "children": [
             ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
@@ -326,7 +349,7 @@ def apply(root, scale):
 
     # Text fields and drop-downs
     st.element_create("Plain.field", "image", box(BAR, edge), ("disabled", box("#f4f7f7", LINE)),
-                      ("focus", box(BAR, ACCENT)), ("active", box(BAR, "#8fa3a6")), border=px(6), padding=0, sticky="nsew")
+                      ("focus", box(BAR, ACCENT)), ("active", box(BAR, "#8fa3a6")), border=px(6), padding=0, sticky="nsew", **least)
     arrow = pic(icon("down", DIM, size=10))
     st.element_create("Plain.arrow", "image", arrow, ("disabled", pic(icon("down", FAINT, size=10))), sticky="", width=px(20))
     st.layout("TEntry", [("Plain.field", {"sticky": "nsew", "children": [
@@ -375,17 +398,18 @@ def apply(root, scale):
 
     # Slim scroll bars
     w = px(14)
-    for way, size in (("Vertical", (w, px(40))), ("Horizontal", (px(40), w))):
+    for way, size in (("Vertical", (w, px(600))), ("Horizontal", (px(600), w))):
         def thumb(color):
             im, gap = Image.new("RGBA", size), px(4)
             inner = rounded(size[0] - (2 * gap if way == "Vertical" else 2), size[1] - (2 * gap if way != "Vertical" else 2),
                             (w - 2 * gap) // 2, color)
             im.alpha_composite(inner, ((size[0] - inner.width) // 2, (size[1] - inner.height) // 2))
-            return pic(im)
-        end = px(7)
-        st.element_create(f"{way}.Plain.thumb", "image", thumb("#a5b4b7"), ("disabled", pic(Image.new("RGBA", size))),
+            return solid(im, SIDE)
+        end, short = px(7), px(40)
+        st.element_create(f"{way}.Plain.thumb", "image", thumb("#a5b4b7"), ("disabled", solid(Image.new("RGBA", size), SIDE)),
                           ("pressed", thumb("#5f7478")), ("active", thumb("#80949a")),
-                          border=(0, end, 0, end) if way == "Vertical" else (end, 0, end, 0), sticky="nsew")
+                          border=(0, end, 0, end) if way == "Vertical" else (end, 0, end, 0), sticky="nsew",
+                          **(dict(width=w, height=short) if way == "Vertical" else dict(width=short, height=w)))
         st.layout(f"{way}.TScrollbar", [(f"{way}.Scrollbar.trough", {"sticky": "nsew", "children": [
             (f"{way}.Plain.thumb", {"expand": "1", "sticky": "nsew"})]})])
         st.configure(f"{way}.TScrollbar", troughcolor=SIDE, background=SIDE, bordercolor=SIDE, relief="flat",
